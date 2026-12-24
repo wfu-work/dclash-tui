@@ -83,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/offline-assets
-          MIHOMO_TAG=$(curl -fsSL https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+          MIHOMO_TAG=$(curl -fsSL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | grep '"tag_name":' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
           echo "Bundling Mihomo ${MIHOMO_TAG} + latest GeoIP/GeoSite..."
           curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_TAG}/mihomo-linux-amd64-compatible-${MIHOMO_TAG}.gz" \
             -o /tmp/offline-assets/mihomo-amd64.gz
@@ -130,13 +130,28 @@ jobs:
           body: |
             ## dclash-tui ${{ steps.meta.outputs.version }}
 
-            所有 Linux 二进制均采用 `CGO_ENABLED=0` 纯静态编译（零 `glibc` 依赖），直接兼容 **CentOS 7（内核 3.10）** 及主流 Linux 发行版。
+            所有 Linux 二进制均采用 `CGO_ENABLED=0` 纯静态编译（零 `glibc` 依赖），可直接部署在 **CentOS 7（内核 3.10）** 及主流 Linux 服务器上。
 
-            ### 产物说明
-            - **标准包**：`dclash-${{ steps.meta.outputs.version }}-<os>-<arch>.tar.gz` / `.zip`（支持 `linux/amd64`、`linux/arm64`、`linux/386`、`linux/armv7`、`darwin/amd64`、`darwin/arm64`、`windows/amd64`、`windows/arm64`）
-            - **CentOS 7 全离线包**：`dclash-${{ steps.meta.outputs.version }}-linux-amd64-offline.tar.gz`（与 `arm64-offline`），内置 Mihomo 内核 + `geoip.metadb` + `geosite.dat` + `install.sh`，纯内网解压即装：
-              ```bash
-              tar -xzf dclash-${{ steps.meta.outputs.version }}-linux-amd64-offline.tar.gz
-              sudo bash install.sh
-              ```
-            - **完整性校验**：下载 `SHA256SUMS.txt` 执行 `sha256sum -c SHA256SUMS.txt`。
+            ### 📦 产物说明
+            - **多平台标准包**：`dclash-${{ steps.meta.outputs.version }}-<os>-<arch>.tar.gz` / `.zip`
+              - Linux：`linux-amd64`、`linux-arm64`、`linux-386`、`linux-armv7`（内含 `dclash`、`install.sh`、`centos7-smoke.sh`）
+              - macOS：`darwin-amd64`、`darwin-arm64`
+              - Windows：`windows-amd64`、`windows-arm64`
+            - **CentOS 7 全离线包**：`dclash-${{ steps.meta.outputs.version }}-linux-amd64-offline.tar.gz`（及 `arm64-offline`），已内置 Mihomo 兼容版内核 + `geoip.metadb` + `geosite.dat` + `install.sh`，无外网服务器解压即装。
+            - **完整性校验**：下载 `SHA256SUMS.txt` 后执行 `sha256sum -c SHA256SUMS.txt`。
+
+            ### 🚀 快速上手（CentOS 7）
+            ```bash
+            # 方式 A：使用全离线包（无需外网）
+            tar -xzf dclash-${{ steps.meta.outputs.version }}-linux-amd64-offline.tar.gz
+            sudo bash install.sh
+
+            # 方式 B：使用标准包 + 内置命令一键安装内核
+            tar -xzf dclash-${{ steps.meta.outputs.version }}-linux-amd64.tar.gz
+            sudo bash install.sh
+            sudo dclash kernel install            # 自动下载内核与 GeoData（直连/镜像自动回退）
+
+            # 导入订阅并启动终端图形界面
+            sudo dclash sub add "https://your-panel/sub/token" --name main --use
+            sudo dclash
+            ```

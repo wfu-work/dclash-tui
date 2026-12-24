@@ -6,9 +6,10 @@
 
 后台高可靠守护进程 · 现代 Bubble Tea 终端图形界面 · 全量脚本化 CLI · 独立低权限 Mihomo 内核
 
-[![Go](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
-[![Build](https://img.shields.io/badge/Build-CGO__ENABLED%3D0%20Static-2ea44f)](#-从源码构建与测试)
+[![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Build](https://img.shields.io/badge/Build-CGO__ENABLED%3D0%20Static-2ea44f)](#-从源码构建与多平台发布)
 [![OS](https://img.shields.io/badge/CentOS%207%2B-Kernel%203.10%2B-932279?logo=centos&logoColor=white)](#-核心特性)
+[![Release](https://img.shields.io/github/v/release/wfu-work/dclash-tui?label=Release&color=10B981)](https://github.com/wfu-work/dclash-tui/releases)
 [![Core](https://img.shields.io/badge/Core-Mihomo%20(Clash%20Meta)-3B82F6)](https://github.com/MetaCubeX/mihomo)
 [![TUI](https://img.shields.io/badge/TUI-Bubble%20Tea-FF69B4)](https://github.com/charmbracelet/bubbletea)
 
@@ -107,35 +108,38 @@ flowchart TD
 
 ## 📦 快速部署
 
-### 方式一：在线 / 镜像源一键安装（推荐）
+可直接前往 [GitHub Releases](https://github.com/wfu-work/dclash-tui/releases) 下载对应架构的预编译压缩包，或按下方三种方式部署到 CentOS 7 / Linux 服务器：
 
-先在本机构建或在 Release 获取 `dclash-linux-amd64`，与 `scripts/install.sh` 一同上传到 CentOS 7：
+### 方式一：下载标准包 + 内置命令一键安装内核（推荐）
+
+从 Releases 下载 `dclash-<version>-linux-amd64.tar.gz` 上传并解压到服务器：
 
 ```bash
-# 使用 GitHub 加速镜像自动下载 Mihomo 内核与 GeoIP/GeoSite
-sudo bash scripts/install.sh --download --mirror https://gh-proxy.org/
+tar -xzf dclash-v0.1.0-linux-amd64.tar.gz
+
+# 1. 安装 dclashd 守护进程与系统目录
+sudo bash install.sh
+
+# 2. 一键安装最新 Mihomo 内核并自动补齐 GeoIP/GeoSite（支持直连/本地代理/镜像自动回退）
+sudo dclash kernel install
+# 若服务器访问 GitHub 受限，也可显式指定加速镜像：
+# sudo dclash kernel install --mirror https://gh-proxy.org/
 ```
 
-### 方式二：纯内网 / 无代理 CentOS 7 离线一键包
+> [!TIP]
+> 也可以在安装时直接合并一步完成：`sudo bash install.sh --download --mirror https://gh-proxy.org/`。后续如需升级内核，执行 `sudo dclash kernel upgrade` 即可（自带健康检查，失败自动回滚旧版本）。
 
-在有网机器打包自包含离线包（内含 `dclash`、`mihomo.gz`、`geoip.metadb`、`geosite.dat`、`install.sh`）：
+### 方式二：纯内网 / 无代理 CentOS 7 全离线包一键安装
 
-```bash
-make release-bundle ARCH=amd64 \
-  MIHOMO_GZ=/path/to/mihomo-linux-amd64-compatible-v1.19.x.gz \
-  GEOIP=/path/to/geoip.metadb \
-  GEOSITE=/path/to/geosite.dat
-```
-
-将 `dist/dclash-*-linux-amd64.tar.gz` 上传至目标 CentOS 7 解压并安装：
+直接从 Releases 下载 `dclash-v0.1.0-linux-amd64-offline.tar.gz`（已内置 Mihomo 兼容版内核 + `geoip.metadb` + `geosite.dat` + `install.sh`），传到内网服务器解压运行即可：
 
 ```bash
-tar -xzf dclash-*-linux-amd64.tar.gz
+tar -xzf dclash-v0.1.0-linux-amd64-offline.tar.gz
 sudo bash install.sh
 ```
 
 > [!NOTE]
-> 也可以先执行 `sudo dclash install` 以 **待命态（STANDBY）** 安装并启动 `dclashd`，稍后再分别离线导入内核与 GeoData：
+> 如需自行离线导入已有内核或数据包，也可在 `sudo dclash install` 后手动导入：
 > ```bash
 > sudo dclash kernel import ./mihomo-linux-amd64-compatible.gz --use
 > sudo dclash geodata import --bundle ./geodata-bundle.tar.gz
@@ -320,35 +324,64 @@ sudo dclash uninstall [--purge]
 
 ## 🛠 从源码构建与多平台发布
 
-### 本地构建与打包
+> [!NOTE]
+> 构建依赖：**Go 1.26+** 与 `make`（打包 Windows `.zip` 需本机已安装 `zip`）。所有编译命令默认开启 `CGO_ENABLED=0` 与 `-trimpath -ldflags "-s -w"`，保证 Linux 产物为**纯静态 ELF（零 `glibc` 依赖）**，直接兼容 CentOS 7。
+
+### 1. 本地编译与校验
 
 ```bash
-# 运行完整静态分析、竞态测试与跨平台 vet
+# 查看全部可用 Makefile 目标说明
+make help
+
+# 运行完整检查：go vet + 全量竞态单测 (-race) + 脚本语法检查 + 多平台交叉 vet
 make check
 
-# 仅编译 CentOS 7 / Linux 静态单二进制（零 glibc 依赖）
+# 仅编译当前本机平台 -> dist/dclash
+make build
+
+# 仅编译常用 CentOS 7 / Linux 静态单二进制
 make build-linux-amd64
 make build-linux-arm64
 
-# 一键编译并打包全 8 个平台（Linux/macOS/Windows）并生成 SHA256SUMS.txt
-make package-all
+# 一键编译并打包全 8 平台发布压缩包 + 生成 dist/SHA256SUMS.txt
+make package-all VERSION=v0.1.0
 
-# 查看所有可用构建目标
-make help
+# 本地自行打包 CentOS 7 全离线包（内置 Mihomo 与 GeoData）
+make release-bundle ARCH=amd64 VERSION=v0.1.0 \
+  MIHOMO_GZ=/path/to/mihomo-linux-amd64-compatible-v1.19.x.gz \
+  GEOIP=/path/to/geoip.metadb \
+  GEOSITE=/path/to/geosite.dat
+
+# 验证目标 Linux 二进制确为纯静态 ELF（应输出 statically linked）
+file dist/dclash-linux-amd64 dist/dclash-linux-arm64
 ```
 
-支持的构建平台矩阵：`linux/amd64`、`linux/arm64`、`linux/386`、`linux/armv7`、`darwin/amd64`、`darwin/arm64`、`windows/amd64`、`windows/arm64`。
+### 2. 支持的平台与产物对照表
 
-### GitHub Actions 自动发布
+| 平台与架构 | Makefile 单平台目标 | 标准发布产物 | 适用场景 |
+| :--- | :--- | :--- | :--- |
+| **Linux x86_64** | `make build-linux-amd64` | `dclash-<ver>-linux-amd64.tar.gz` | CentOS 7 / Rocky / Ubuntu 主流服务器（纯静态 ELF） |
+| **Linux ARM64** | `make build-linux-arm64` | `dclash-<ver>-linux-arm64.tar.gz` | ARM 云主机 / 树莓派 64 位（纯静态 ELF） |
+| **Linux 32位 x86** | `make build-linux-386` | `dclash-<ver>-linux-386.tar.gz` | 老旧 32 位 Linux 主机（纯静态 ELF） |
+| **Linux ARMv7** | `make build-linux-armv7` | `dclash-<ver>-linux-armv7.tar.gz` | ARMv7 软路由 / 嵌入式边缘设备（纯静态 ELF） |
+| **macOS Intel** | `make build-darwin-amd64` | `dclash-<ver>-darwin-amd64.tar.gz` | macOS 本地 `--mock` 预览与开发调试 |
+| **macOS Apple Silicon** | `make build-darwin-arm64` | `dclash-<ver>-darwin-arm64.tar.gz` | Apple M 系列本地 `--mock` 预览与开发调试 |
+| **Windows x86_64** | `make build-windows-amd64` | `dclash-<ver>-windows-amd64.zip` | Windows 终端 `--mock` 预览与 CLI 调试 |
+| **Windows ARM64** | `make build-windows-arm64` | `dclash-<ver>-windows-arm64.zip` | Windows ARM64 终端预览与 CLI 调试 |
 
-仓库已内置 [ci.yml](.github/workflows/ci.yml) 与 [release.yml](.github/workflows/release.yml)：
-- 每次推送到 `main` 或提 PR 自动运行 `go test -race`、脚本校验及 8 平台交叉构建（强制校验 Linux 产物为 `statically linked`）。
-- 推送语义化版本标签即可自动发布全平台压缩包、`SHA256SUMS.txt` 以及内置 Mihomo + GeoData 的 CentOS 7 全离线包：
-  ```bash
-  git tag v0.1.0
-  git push origin v0.1.0
-  ```
-- 也可在 GitHub 仓库 **Actions → Release → Run workflow** 中手动指定版本号触发发布。
+> Linux 压缩包内默认附带 `install.sh` 与 `centos7-smoke.sh`，解压即可直接安装与烟雾校验；校验压缩包完整性可执行 `sha256sum -c SHA256SUMS.txt`（macOS 为 `shasum -a 256 -c SHA256SUMS.txt`）。
+
+### 3. GitHub Actions 自动构建与发布
+
+仓库已配置两条自动化工作流：
+- **持续集成 [ci.yml](.github/workflows/ci.yml)**：每次推送 `main` 或提交 PR 时自动执行 `go vet`、`go test -race`、脚本检查以及 8 平台交叉编译矩阵（自动校验全部 Linux 二进制为 `statically linked`）。
+- **自动发版 [release.yml](.github/workflows/release.yml)**：
+  - **打标签自动发布**：推送 `v*` 语义化标签后，自动执行测试门禁 → 编译打包全 8 平台压缩包 → 拉取最新 Mihomo 与 GeoIP/GeoSite 打包 CentOS 7 `amd64`/`arm64` 全离线包 → 生成 `SHA256SUMS.txt` 并发布至 [GitHub Releases](https://github.com/wfu-work/dclash-tui/releases)：
+    ```bash
+    git tag -a v0.1.0 -m "Release v0.1.0"
+    git push origin v0.1.0
+    ```
+  - **页面手动发布**：也可进入 GitHub 仓库 **Actions → Release → Run workflow**，手动输入版本号（如 `v0.1.0`）并勾选是否附带 CentOS 7 全离线包即可一键触发。
 
 ---
 

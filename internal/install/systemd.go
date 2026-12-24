@@ -9,7 +9,7 @@ func (m *Manager) RenderSystemdUnit(binaryPath string) string {
 	}
 	return fmt.Sprintf(`[Unit]
 Description=dclash-tui Proxy Daemon (CentOS 7 / Linux)
-Documentation=https://github.com/dclash/dclash-tui
+Documentation=https://github.com/wfu-work/dclash-tui
 After=network-online.target
 Wants=network-online.target
 

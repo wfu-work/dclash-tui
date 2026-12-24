@@ -29,22 +29,22 @@ PLATFORMS := \
 	build-all package-all checksums release-bundle clean
 
 help:
-	@echo "dclash-tui Makefile targets:"
-	@echo "  make test                  Run full race-detector test suite"
-	@echo "  make check                 Run vet + tests + shell syntax + cross-platform vet"
-	@echo "  make build                 Build binary for current host -> $(DIST_DIR)/$(APP_NAME)"
-	@echo "  make build-linux-amd64     Build CentOS 7 / Linux x86_64 static ELF"
-	@echo "  make build-linux-arm64     Build Linux ARM64 static ELF"
-	@echo "  make build-linux-386       Build Linux 32-bit x86 static ELF"
-	@echo "  make build-linux-armv7     Build Linux ARMv7 static ELF"
-	@echo "  make build-darwin-amd64    Build macOS Intel binary"
-	@echo "  make build-darwin-arm64    Build macOS Apple Silicon binary"
-	@echo "  make build-windows-amd64   Build Windows x86_64 binary (.exe)"
-	@echo "  make build-windows-arm64   Build Windows ARM64 binary (.exe)"
-	@echo "  make build-all             Build binaries for all 8 platforms"
-	@echo "  make package-all           Build & package tar.gz/zip archives + SHA256SUMS.txt"
-	@echo "  make release-bundle        Build offline CentOS 7 bundle (pass MIHOMO_GZ/GEOIP/GEOSITE)"
-	@echo "  make clean                 Remove $(DIST_DIR)/"
+	@echo "dclash-tui 构建与发布命令一览："
+	@echo "  make test                  运行全量竞态检测单测 (go test -race)"
+	@echo "  make check                 运行 vet + 全量单测 + 脚本语法校验 + 多平台交叉 vet"
+	@echo "  make build                 编译当前本机平台二进制 -> $(DIST_DIR)/$(APP_NAME)"
+	@echo "  make build-linux-amd64     编译 CentOS 7 / Linux x86_64 纯静态 ELF"
+	@echo "  make build-linux-arm64     编译 Linux ARM64 纯静态 ELF"
+	@echo "  make build-linux-386       编译 Linux 32位 x86 纯静态 ELF"
+	@echo "  make build-linux-armv7     编译 Linux ARMv7 纯静态 ELF"
+	@echo "  make build-darwin-amd64    编译 macOS Intel 二进制"
+	@echo "  make build-darwin-arm64    编译 macOS Apple Silicon 二进制"
+	@echo "  make build-windows-amd64   编译 Windows x86_64 二进制 (.exe)"
+	@echo "  make build-windows-arm64   编译 Windows ARM64 二进制 (.exe)"
+	@echo "  make build-all             一键编译全部 8 个平台二进制"
+	@echo "  make package-all           编译并打包全部 8 平台压缩包 + 生成 SHA256SUMS.txt"
+	@echo "  make release-bundle        打 CentOS 7 全离线包 (支持传 ARCH/MIHOMO_GZ/GEOIP/GEOSITE)"
+	@echo "  make clean                 清理 $(DIST_DIR)/ 与覆盖率临时文件"
 
 all: build
 
