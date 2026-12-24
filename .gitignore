@@ -1,0 +1,51 @@
+# OS / Finder
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+# Build & release artifacts
+/dclash
+dist/
+bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.tar.gz
+*.gz
+*.zip
+
+# Go test, coverage & local workspace
+*.test
+*.out
+coverage.*
+go.work
+go.work.sum
+
+# IDE & Editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# AI / Local planning & scratch artifacts
+.superpowers/
+docs/superpowers/
+.claude/
+.cursor/
+.gemini/
+
+# Runtime state, secrets & downloaded GeoData / kernels
+.env
+.env.*
+*.log
+*.sock
+secret
+state.json
+subscriptions/
+kernels/
+*.metadb
+*.mmdb
+*.dat
