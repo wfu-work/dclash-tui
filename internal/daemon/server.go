@@ -328,10 +328,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/tproxy/disable", s.handleTProxyDisable)
 	mux.HandleFunc("/api/v1/tproxy/rules", s.handleTProxyRules)
 	mux.HandleFunc("/api/v1/kernel", s.handleKernelList)
+	mux.HandleFunc("/api/v1/kernel/check", s.handleKernelCheck)
 	mux.HandleFunc("/api/v1/kernel/import", s.handleKernelImport)
 	mux.HandleFunc("/api/v1/kernel/download", s.handleKernelDownload)
+	mux.HandleFunc("/api/v1/kernel/upgrade", s.handleKernelUpgrade)
 	mux.HandleFunc("/api/v1/kernel/use", s.handleKernelUse)
 	mux.HandleFunc("/api/v1/kernel/rollback", s.handleKernelRollback)
+	mux.HandleFunc("/api/v1/kernel/", s.handleKernelByVersion)
 	mux.HandleFunc("/api/v1/geodata", s.handleGeoDataStatus)
 	mux.HandleFunc("/api/v1/geodata/import", s.handleGeoDataImport)
 	mux.HandleFunc("/api/v1/geodata/update", s.handleGeoDataUpdate)
@@ -1055,6 +1058,28 @@ func (s *Server) handleKernelImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, info)
 }
 
+func (s *Server) handleKernelCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeAPIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET required", "")
+		return
+	}
+	cfg := s.snapshotConfig()
+	mirror := strings.TrimSpace(r.URL.Query().Get("mirror"))
+	if mirror == "" {
+		mirror = cfg.MirrorURL
+	}
+	proxyPort := 0
+	if s.supervisor != nil && s.supervisor.Status().Running {
+		proxyPort = cfg.Ports.Mixed
+	}
+	chk, err := s.kernelMgr.CheckUpdate(r.Context(), mirror, proxyPort)
+	if err != nil {
+		writeAPIError(w, http.StatusBadGateway, "kernel_check_failed", err.Error(), "")
+		return
+	}
+	writeJSON(w, http.StatusOK, chk)
+}
+
 func (s *Server) handleKernelDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeAPIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST required", "")
@@ -1068,26 +1093,174 @@ func (s *Server) handleKernelDownload(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "bad_json", err.Error(), "")
 		return
 	}
+	cfg := s.snapshotConfig()
 	mirror := req.MirrorURL
 	if mirror == "" {
-		mirror = s.snapshotConfig().MirrorURL
+		mirror = cfg.MirrorURL
 	}
-	info, err := s.kernelMgr.DownloadRelease(r.Context(), req.Version, mirror, runtime.GOARCH)
+	proxyPort := 0
+	if s.supervisor != nil && s.supervisor.Status().Running {
+		proxyPort = cfg.Ports.Mixed
+	}
+	info, err := s.kernelMgr.DownloadReleaseWithOptions(r.Context(), mihomo.DownloadOptions{
+		Version:   req.Version,
+		MirrorURL: mirror,
+		Arch:      runtime.GOARCH,
+		ProxyPort: proxyPort,
+	})
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "kernel_download_failed", err.Error(), "")
 		return
 	}
+	if req.WithGeoData {
+		gs := s.geoMgr.Status()
+		if !gs.GeoIPPresent || !gs.GeoSitePresent {
+			_ = s.geoMgr.DownloadWithProxy(r.Context(), mirror, proxyPort)
+		}
+	}
 	if req.Activate {
-		if err := s.kernelMgr.Use(info.Version); err != nil {
-			writeAPIError(w, http.StatusInternalServerError, "kernel_use_failed", err.Error(), "")
+		if err := s.activateKernelWithSafety(r.Context(), cfg, info.Version); err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "kernel_activate_failed", err.Error(), "")
 			return
 		}
 		info.Active = true
-		if !s.skipMihomoBoot {
-			_ = s.supervisor.Restart(r.Context(), s.paths.RuntimeConfig)
+	}
+	s.appendLog("info", "installed mihomo kernel "+info.Version)
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleKernelUpgrade(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeAPIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST required", "")
+		return
+	}
+	if !requireAdmin(w, r) {
+		return
+	}
+	var req ipc.KernelUpgradeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err.Error() != "EOF" {
+		writeAPIError(w, http.StatusBadRequest, "bad_json", err.Error(), "")
+		return
+	}
+	cfg := s.snapshotConfig()
+	mirror := strings.TrimSpace(req.MirrorURL)
+	if mirror == "" {
+		mirror = cfg.MirrorURL
+	}
+	proxyPort := 0
+	if s.supervisor != nil && s.supervisor.Status().Running {
+		proxyPort = cfg.Ports.Mixed
+	}
+
+	chk, err := s.kernelMgr.CheckUpdate(r.Context(), mirror, proxyPort)
+	if err != nil {
+		writeAPIError(w, http.StatusBadGateway, "kernel_check_failed", err.Error(), "")
+		return
+	}
+	if !chk.UpdateAvailable && !req.Force {
+		geoUpdated := false
+		if req.WithGeoData {
+			if err := s.geoMgr.DownloadWithProxy(r.Context(), mirror, proxyPort); err == nil {
+				geoUpdated = true
+			}
+		}
+		writeJSON(w, http.StatusOK, ipc.KernelUpgradeResponse{
+			PreviousVersion: chk.CurrentVersion,
+			CurrentVersion:  chk.CurrentVersion,
+			Upgraded:        false,
+			GeoDataUpdated:  geoUpdated,
+			Message:         fmt.Sprintf("当前内核 %s 已是最新版本", chk.CurrentVersion),
+		})
+		return
+	}
+
+	info, err := s.kernelMgr.DownloadReleaseWithOptions(r.Context(), mihomo.DownloadOptions{
+		Version:   chk.LatestVersion,
+		MirrorURL: mirror,
+		Arch:      runtime.GOARCH,
+		ProxyPort: proxyPort,
+	})
+	if err != nil {
+		writeAPIError(w, http.StatusBadGateway, "kernel_upgrade_download_failed", err.Error(), "")
+		return
+	}
+	if err := s.activateKernelWithSafety(r.Context(), cfg, info.Version); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "kernel_upgrade_activate_failed", err.Error(), "")
+		return
+	}
+
+	geoUpdated := false
+	if req.WithGeoData {
+		if err := s.geoMgr.DownloadWithProxy(r.Context(), mirror, proxyPort); err == nil {
+			geoUpdated = true
 		}
 	}
-	writeJSON(w, http.StatusOK, info)
+	s.appendLog("info", fmt.Sprintf("upgraded mihomo kernel %s -> %s", chk.CurrentVersion, info.Version))
+	writeJSON(w, http.StatusOK, ipc.KernelUpgradeResponse{
+		PreviousVersion: chk.CurrentVersion,
+		CurrentVersion:  info.Version,
+		Upgraded:        true,
+		GeoDataUpdated:  geoUpdated,
+		Message:         fmt.Sprintf("内核已升级: %s -> %s", chk.CurrentVersion, info.Version),
+	})
+}
+
+func (s *Server) handleKernelByVersion(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		writeAPIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "DELETE required", "")
+		return
+	}
+	if !requireAdmin(w, r) {
+		return
+	}
+	ver := strings.TrimPrefix(r.URL.Path, "/api/v1/kernel/")
+	if ver == "" || strings.Contains(ver, "/") {
+		writeAPIError(w, http.StatusBadRequest, "invalid_version", "kernel version required", "")
+		return
+	}
+	if err := s.kernelMgr.Remove(ver); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "kernel_remove_failed", err.Error(), "")
+		return
+	}
+	s.appendLog("info", "removed inactive mihomo kernel "+ver)
+	writeJSON(w, http.StatusOK, map[string]string{"removed": ver})
+}
+
+func (s *Server) activateKernelWithSafety(ctx context.Context, cfg config.Config, version string) error {
+	hadPrev := s.kernelMgr.CurrentVersion() != ""
+	if err := s.kernelMgr.Use(version); err != nil {
+		return err
+	}
+	if cfg.TProxy.Engine == config.EngineTProxy || cfg.TProxy.Engine == config.EngineTUN {
+		if err := s.kernelMgr.EnsureCapabilities(ctx, true); err != nil {
+			if hadPrev {
+				_, _ = s.kernelMgr.Rollback()
+			}
+			return err
+		}
+	}
+	if s.skipMihomoBoot || s.supervisor == nil {
+		return nil
+	}
+	if _, err := os.Stat(s.paths.RuntimeConfig); err != nil {
+		// No active subscription yet; standby until user adds a subscription.
+		return nil
+	}
+	if err := s.supervisor.Restart(ctx, s.paths.RuntimeConfig); err != nil {
+		if hadPrev {
+			_, _ = s.kernelMgr.Rollback()
+			_ = s.supervisor.Restart(ctx, s.paths.RuntimeConfig)
+		}
+		return err
+	}
+	if err := s.supervisor.WaitReady(ctx, 10*time.Second); err != nil {
+		if hadPrev {
+			_, _ = s.kernelMgr.Rollback()
+			_ = s.supervisor.Restart(ctx, s.paths.RuntimeConfig)
+		}
+		return fmt.Errorf("new kernel %s failed readiness check (rolled back to previous version): %w", version, err)
+	}
+	return nil
 }
 
 func (s *Server) handleKernelUse(w http.ResponseWriter, r *http.Request) {
@@ -1174,7 +1347,12 @@ func (s *Server) handleGeoDataUpdate(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	if err := s.geoMgr.Download(r.Context(), s.snapshotConfig().MirrorURL); err != nil {
+	cfg := s.snapshotConfig()
+	proxyPort := 0
+	if s.supervisor != nil && s.supervisor.Status().Running {
+		proxyPort = cfg.Ports.Mixed
+	}
+	if err := s.geoMgr.DownloadWithProxy(r.Context(), cfg.MirrorURL, proxyPort); err != nil {
 		writeAPIError(w, http.StatusBadGateway, "geodata_download_failed", err.Error(), "")
 		return
 	}

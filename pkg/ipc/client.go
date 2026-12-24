@@ -242,6 +242,26 @@ func (c *Client) KernelDownload(ctx context.Context, req KernelDownloadRequest) 
 	return out, err
 }
 
+func (c *Client) KernelCheck(ctx context.Context, mirrorURL string) (KernelCheckResponse, error) {
+	path := "/api/v1/kernel/check"
+	if strings.TrimSpace(mirrorURL) != "" {
+		path += "?mirror=" + url.QueryEscape(strings.TrimSpace(mirrorURL))
+	}
+	var out KernelCheckResponse
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &out)
+	return out, err
+}
+
+func (c *Client) KernelUpgrade(ctx context.Context, req KernelUpgradeRequest) (KernelUpgradeResponse, error) {
+	var out KernelUpgradeResponse
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/kernel/upgrade", req, &out)
+	return out, err
+}
+
+func (c *Client) KernelRemove(ctx context.Context, version string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/api/v1/kernel/"+url.PathEscape(version), nil, nil)
+}
+
 func (c *Client) KernelUse(ctx context.Context, version string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/kernel/use", KernelUseRequest{Version: version}, nil)
 }

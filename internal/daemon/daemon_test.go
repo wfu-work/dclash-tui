@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -584,4 +586,107 @@ func TestTProxySwitchReRendersConfigAndChecksSetcapError(t *testing.T) {
 	if len(logs) == 0 {
 		t.Fatalf("expected non-empty daemon logs")
 	}
+}
+
+func TestKernelCheckUpgradeAndRemoveOverIPC(t *testing.T) {
+	root := t.TempDir()
+	paths := config.PathsWithRoot(root)
+	paths.SocketPath = newShortSocketPath(t)
+
+	// Local mock release server serving v1.20.0 gzipped fake mihomo binary.
+	fakeScript := []byte("#!/bin/sh\necho 'Mihomo Meta v1.20.0 linux amd64'\n")
+	gzPath := filepath.Join(root, "v1.20.0.gz")
+	{
+		f, _ := os.Create(gzPath)
+		gw := newTestGzipWriter(f)
+		_, _ = gw.Write(fakeScript)
+		_ = gw.Close()
+		_ = f.Close()
+	}
+	gzBytes, _ := os.ReadFile(gzPath)
+
+	relSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/MetaCubeX/mihomo/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v1.20.0", "html_url": "https://example.com/v1.20.0"})
+		case strings.Contains(r.URL.Path, "/releases/download/v1.20.0/"):
+			_, _ = w.Write(gzBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer relSrv.Close()
+
+	km := mihomo.NewKernelManager(paths.KernelsDir, execx.NewRealRunner())
+	km.SetEndpoints(relSrv.URL, relSrv.URL)
+
+	// Seed v1.19.0 active kernel.
+	_ = os.MkdirAll(paths.KernelsDir, 0o755)
+	oldBin := filepath.Join(paths.KernelsDir, "mihomo-v1.19.0")
+	_ = os.WriteFile(oldBin, []byte("#!/bin/sh\necho 'Mihomo Meta v1.19.0'\n"), 0o755)
+	_ = km.Use("v1.19.0")
+
+	var uid atomic.Int32
+	uid.Store(1000) // Start as operator
+
+	srv, err := NewServer(Deps{
+		Paths:           paths,
+		Runner:          execx.NewFakeRunner(),
+		KernelMgr:       km,
+		OperatorMgr:     &fakeOpMgr{},
+		PeerUIDOverride: func() int { return int(uid.Load()) },
+		SkipMihomoBoot:  true,
+		DoctorProbes:    []doctor.ProbeTarget{},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer srv.Shutdown(context.Background())
+
+	// Operator can run KernelCheck, but cannot run KernelUpgrade (403).
+	opCli := ipc.NewClient(paths.SocketPath)
+	chk, err := opCli.KernelCheck(ctx, "")
+	if err != nil {
+		t.Fatalf("operator KernelCheck failed: %v", err)
+	}
+	if chk.CurrentVersion != "v1.19.0" || chk.LatestVersion != "v1.20.0" || !chk.UpdateAvailable {
+		t.Fatalf("unexpected KernelCheck: %+v", chk)
+	}
+	if _, err := opCli.KernelUpgrade(ctx, ipc.KernelUpgradeRequest{}); err == nil {
+		t.Fatalf("expected 403 for operator KernelUpgrade")
+	}
+
+	// Admin upgrades v1.19.0 -> v1.20.0.
+	uid.Store(0)
+	admCli := ipc.NewClient(paths.SocketPath)
+	up, err := admCli.KernelUpgrade(ctx, ipc.KernelUpgradeRequest{})
+	if err != nil {
+		t.Fatalf("admin KernelUpgrade failed: %v", err)
+	}
+	if !up.Upgraded || up.PreviousVersion != "v1.19.0" || up.CurrentVersion != "v1.20.0" {
+		t.Fatalf("unexpected KernelUpgrade response: %+v", up)
+	}
+
+	// Second upgrade without Force reports already up to date.
+	up2, err := admCli.KernelUpgrade(ctx, ipc.KernelUpgradeRequest{})
+	if err != nil {
+		t.Fatalf("second KernelUpgrade failed: %v", err)
+	}
+	if up2.Upgraded || up2.CurrentVersion != "v1.20.0" {
+		t.Fatalf("expected Upgraded=false when already latest, got %+v", up2)
+	}
+
+	// Admin can remove inactive v1.19.0.
+	if err := admCli.KernelRemove(ctx, "v1.19.0"); err != nil {
+		t.Fatalf("KernelRemove v1.19.0 failed: %v", err)
+	}
+}
+
+func newTestGzipWriter(w io.Writer) *gzip.Writer {
+	return gzip.NewWriter(w)
 }

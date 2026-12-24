@@ -248,3 +248,70 @@ func TestCLIForbiddenShowsSudoHint(t *testing.T) {
 		t.Fatalf("expected sudo dclash hint in error, got: %v", err)
 	}
 }
+
+func TestCLIKernelCheckUpgradeAndRemove(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "dc-*")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "d.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var upgraded, removed atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/kernel/check", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(ipc.KernelCheckResponse{
+			CurrentVersion:  "v1.19.0",
+			LatestVersion:   "v1.20.0",
+			UpdateAvailable: true,
+		})
+	})
+	mux.HandleFunc("/api/v1/kernel/upgrade", func(w http.ResponseWriter, r *http.Request) {
+		upgraded.Add(1)
+		_ = json.NewEncoder(w).Encode(ipc.KernelUpgradeResponse{
+			PreviousVersion: "v1.19.0",
+			CurrentVersion:  "v1.20.0",
+			Upgraded:        true,
+			GeoDataUpdated:  true,
+		})
+	})
+	mux.HandleFunc("/api/v1/kernel/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			removed.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"removed": "v1.19.0"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	srv := &http.Server{Handler: mux}
+	go srv.Serve(ln)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+	out, _, err := runCLI(t, sock, "", "kernel", "check")
+	if err != nil {
+		t.Fatalf("kernel check failed: %v", err)
+	}
+	if !strings.Contains(out, "v1.19.0") || !strings.Contains(out, "v1.20.0") {
+		t.Fatalf("unexpected kernel check output:\n%s", out)
+	}
+
+	out2, _, err := runCLI(t, sock, "", "kernel", "upgrade", "--with-geodata")
+	if err != nil {
+		t.Fatalf("kernel upgrade failed: %v", err)
+	}
+	if upgraded.Load() != 1 || !strings.Contains(out2, "v1.20.0") {
+		t.Fatalf("unexpected kernel upgrade output: upgraded=%d out=%s", upgraded.Load(), out2)
+	}
+
+	if _, _, err := runCLI(t, sock, "", "kernel", "rm", "v1.19.0"); err != nil {
+		t.Fatalf("kernel rm failed: %v", err)
+	}
+	if removed.Load() != 1 {
+		t.Fatalf("expected DELETE /api/v1/kernel/v1.19.0 called once")
+	}
+}

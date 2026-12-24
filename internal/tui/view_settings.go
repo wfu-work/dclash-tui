@@ -10,6 +10,32 @@ import (
 
 func (a *App) updateSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
+	case "c":
+		return a, func() tea.Msg {
+			chk, err := a.backend.KernelCheck(context.Background())
+			if err != nil {
+				return actionResultMsg{err: err}
+			}
+			cur := nonEmptyOr(chk.CurrentVersion, "未安装")
+			if chk.UpdateAvailable {
+				return actionResultMsg{toast: fmt.Sprintf("发现新内核: %s -> %s (按 [U] 一键升级)", cur, chk.LatestVersion)}
+			}
+			return actionResultMsg{toast: fmt.Sprintf("内核已是最新版本: %s", cur)}
+		}
+	case "U":
+		if !a.guardAdmin() {
+			return a, nil
+		}
+		return a, func() tea.Msg {
+			resp, err := a.backend.KernelUpgrade(context.Background())
+			if err != nil {
+				return actionResultMsg{err: err}
+			}
+			if !resp.Upgraded {
+				return actionResultMsg{toast: fmt.Sprintf("当前内核 %s 已是最新版本", resp.CurrentVersion), refresh: true}
+			}
+			return actionResultMsg{toast: fmt.Sprintf("内核已安装/升级至 %s", resp.CurrentVersion), refresh: true}
+		}
 	case "i":
 		if !a.guardAdmin() {
 			return a, nil
@@ -49,9 +75,9 @@ func (a *App) viewSettings() string {
 	fmt.Fprintf(&b, "监听端口: mixed=%d | redir=%d | tproxy=%d | dns=%d | ctrl=127.0.0.1:%d\n",
 		a.status.MixedPort, a.status.RedirPort, a.status.TProxyPort, a.status.DNSPort, a.status.ControllerPort)
 	fmt.Fprintf(&b, "允许局域网: %v | 定时更新: %d 分钟 | 镜像源: %s\n\n",
-		a.status.AllowLAN, a.status.AutoUpdateMin, nonEmptyOr(a.status.MirrorURL, "(直连 GitHub)"))
+		a.status.AllowLAN, a.status.AutoUpdateMin, nonEmptyOr(a.status.MirrorURL, "(直连/自动镜像回退)"))
 
-	fmt.Fprintf(&b, "Mihomo 内核 [i 离线导入 / b 回滚]: ")
+	fmt.Fprintf(&b, "Mihomo 内核 [c 检查 / U 一键安装升级 / i 离线导入 / b 回滚]: ")
 	if len(a.kernels) == 0 {
 		b.WriteString(a.styles.warn.Render("未安装（STANDBY）\n"))
 	} else {

@@ -109,6 +109,12 @@ func (b *IPCBackend) Doctor(ctx context.Context) (ipc.DoctorReport, error) {
 func (b *IPCBackend) KernelList(ctx context.Context) ([]ipc.KernelInfo, error) {
 	return b.client.KernelList(ctx)
 }
+func (b *IPCBackend) KernelCheck(ctx context.Context) (ipc.KernelCheckResponse, error) {
+	return b.client.KernelCheck(ctx, "")
+}
+func (b *IPCBackend) KernelUpgrade(ctx context.Context) (ipc.KernelUpgradeResponse, error) {
+	return b.client.KernelUpgrade(ctx, ipc.KernelUpgradeRequest{WithGeoData: true})
+}
 func (b *IPCBackend) KernelImport(ctx context.Context, path string) (ipc.KernelInfo, error) {
 	return b.client.KernelImport(ctx, ipc.KernelImportRequest{Path: path, Activate: true})
 }

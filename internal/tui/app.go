@@ -751,7 +751,7 @@ func (a *App) renderFooter() string {
 	case TabDoctor:
 		hint = "[r]重新体检 [q]退出(后台常驻)"
 	case TabSettings:
-		hint = "[i]导入离线内核 [b]内核回滚 [g]更新GeoData [o]编辑override.yaml [q]退出"
+		hint = "[c]检查更新 [U]一键安装/升级内核 [i]离线导入 [b]回滚 [g]GeoData [o]编辑覆写 [q]退出"
 	}
 	return a.styles.footer.Width(a.width).Render(clampLines(hint, a.width-2))
 }

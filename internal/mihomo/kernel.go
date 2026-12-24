@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,19 +26,55 @@ const (
 	currentSymlink = "current"
 	prevSymlink    = "previous"
 	maxKernelBytes = 128 << 20 // 128 MiB
+
+	defaultGitHubAPIURL     = "https://api.github.com"
+	defaultGitHubReleaseURL = "https://github.com"
 )
 
-var versionTokenRe = regexp.MustCompile(`v\d+\.\d+\.\d+(?:-[0-9A-Za-z._-]+)?`)
+var (
+	versionTokenRe  = regexp.MustCompile(`v\d+\.\d+\.\d+(?:-[0-9A-Za-z._-]+)?`)
+	fallbackMirrors = []string{
+		"https://gh-proxy.org/",
+		"https://ghfast.top/",
+	}
+)
+
+// DownloadOptions configures online Mihomo kernel downloads.
+type DownloadOptions struct {
+	Version   string
+	MirrorURL string
+	Arch      string
+	ProxyPort int
+}
 
 // KernelManager manages installed Mihomo binaries, atomic symlink switching, rollback, and capabilities.
 type KernelManager struct {
-	dir    string
-	runner execx.Runner
+	dir            string
+	runner         execx.Runner
+	apiBaseURL     string
+	releaseBaseURL string
+	customEndpoint bool
 }
 
 // NewKernelManager constructs a kernel manager rooted at /var/lib/dclash/kernels.
 func NewKernelManager(kernelsDir string, runner execx.Runner) *KernelManager {
-	return &KernelManager{dir: kernelsDir, runner: runner}
+	return &KernelManager{
+		dir:            kernelsDir,
+		runner:         runner,
+		apiBaseURL:     defaultGitHubAPIURL,
+		releaseBaseURL: defaultGitHubReleaseURL,
+	}
+}
+
+// SetEndpoints overrides GitHub API / Release base URLs (used for self-hosted mirrors and tests).
+func (km *KernelManager) SetEndpoints(apiBase, releaseBase string) {
+	if apiBase != "" {
+		km.apiBaseURL = strings.TrimRight(apiBase, "/")
+	}
+	if releaseBase != "" {
+		km.releaseBaseURL = strings.TrimRight(releaseBase, "/")
+	}
+	km.customEndpoint = true
 }
 
 // CurrentPath resolves the active Mihomo binary symlink.
@@ -57,6 +94,15 @@ func (km *KernelManager) CurrentPath() (string, error) {
 	return resolved, nil
 }
 
+// CurrentVersion returns the active installed version string (or "" if none active).
+func (km *KernelManager) CurrentVersion() string {
+	p, err := km.CurrentPath()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimPrefix(filepath.Base(p), "mihomo-")
+}
+
 // List returns all installed mihomo-<version> binaries.
 func (km *KernelManager) List() ([]ipc.KernelInfo, error) {
 	entries, err := os.ReadDir(km.dir)
@@ -67,6 +113,10 @@ func (km *KernelManager) List() ([]ipc.KernelInfo, error) {
 		return nil, err
 	}
 	curResolved, _ := km.CurrentPath()
+	var curInfo os.FileInfo
+	if curResolved != "" {
+		curInfo, _ = os.Stat(curResolved)
+	}
 	var out []ipc.KernelInfo
 	for _, e := range entries {
 		name := e.Name()
@@ -79,10 +129,11 @@ func (km *KernelManager) List() ([]ipc.KernelInfo, error) {
 			continue
 		}
 		ver := strings.TrimPrefix(name, "mihomo-")
+		active := curInfo != nil && os.SameFile(curInfo, info)
 		out = append(out, ipc.KernelInfo{
 			Version:   ver,
 			Path:      full,
-			Active:    curResolved != "" && full == curResolved,
+			Active:    active,
 			SizeBytes: info.Size(),
 		})
 	}
@@ -213,6 +264,33 @@ func (km *KernelManager) Rollback() (string, error) {
 	return strings.TrimPrefix(filepath.Base(prevTarget), "mihomo-"), nil
 }
 
+// Remove deletes an inactive installed kernel binary. Refuses deleting the active kernel.
+func (km *KernelManager) Remove(version string) error {
+	ver := sanitizeVersion(version)
+	if ver == "" {
+		return fmt.Errorf("invalid kernel version %q", version)
+	}
+	target := filepath.Join(km.dir, "mihomo-"+ver)
+	targetInfo, err := os.Stat(target)
+	if err != nil {
+		return fmt.Errorf("remove kernel %s: %w", ver, err)
+	}
+	if cur, err := km.CurrentPath(); err == nil {
+		if curInfo, cerr := os.Stat(cur); cerr == nil && os.SameFile(curInfo, targetInfo) {
+			return fmt.Errorf("cannot remove currently active kernel %s; switch version first", ver)
+		}
+	}
+	if err := os.Remove(target); err != nil {
+		return fmt.Errorf("remove kernel %s: %w", ver, err)
+	}
+	if prev, err := filepath.EvalSymlinks(filepath.Join(km.dir, prevSymlink)); err == nil {
+		if prevInfo, perr := os.Stat(prev); perr == nil && os.SameFile(prevInfo, targetInfo) {
+			_ = os.Remove(filepath.Join(km.dir, prevSymlink))
+		}
+	}
+	return nil
+}
+
 // EnsureCapabilities applies or clears Linux file capabilities (setcap) on the active Mihomo binary.
 // Required on CentOS 7 kernel 3.10 for optional tproxy/tun modes because AmbientCapabilities is unsupported.
 func (km *KernelManager) EnsureCapabilities(ctx context.Context, needNetAdmin bool) error {
@@ -238,74 +316,271 @@ func (km *KernelManager) EnsureCapabilities(ctx context.Context, needNetAdmin bo
 	return nil
 }
 
+// CheckUpdate queries upstream MetaCubeX/mihomo for the latest release and compares it with CurrentVersion().
+func (km *KernelManager) CheckUpdate(ctx context.Context, mirrorURL string, proxyPort int) (ipc.KernelCheckResponse, error) {
+	latest, relURL, err := km.resolveLatestTag(ctx, mirrorURL, proxyPort)
+	if err != nil {
+		return ipc.KernelCheckResponse{}, err
+	}
+	cur := km.CurrentVersion()
+	return ipc.KernelCheckResponse{
+		CurrentVersion:  cur,
+		LatestVersion:   latest,
+		UpdateAvailable: cur == "" || !strings.EqualFold(cur, latest),
+		ReleaseURL:      relURL,
+	}, nil
+}
+
 // DownloadRelease fetches a Mihomo Linux release from GitHub (or mirror prefix) and imports it.
 func (km *KernelManager) DownloadRelease(ctx context.Context, version, mirrorURL, arch string) (ipc.KernelInfo, error) {
+	return km.DownloadReleaseWithOptions(ctx, DownloadOptions{
+		Version:   version,
+		MirrorURL: mirrorURL,
+		Arch:      arch,
+	})
+}
+
+// DownloadReleaseWithOptions downloads a Mihomo release with direct -> local proxy -> mirror fallback.
+func (km *KernelManager) DownloadReleaseWithOptions(ctx context.Context, opts DownloadOptions) (ipc.KernelInfo, error) {
+	arch := opts.Arch
 	if arch == "" {
 		arch = runtime.GOARCH
 	}
-	if mirrorURL != "" && !strings.HasSuffix(mirrorURL, "/") {
-		mirrorURL += "/"
-	}
-	client := &http.Client{Timeout: 60 * time.Second}
-
-	if version == "" || version == "latest" {
-		apiURL := "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	version := strings.TrimSpace(opts.Version)
+	if version == "" || strings.EqualFold(version, "latest") {
+		tag, _, err := km.resolveLatestTag(ctx, opts.MirrorURL, opts.ProxyPort)
 		if err != nil {
 			return ipc.KernelInfo{}, err
 		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return ipc.KernelInfo{}, fmt.Errorf("query latest mihomo release: %w", err)
-		}
-		defer resp.Body.Close()
-		var rel struct {
-			TagName string `json:"tag_name"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil || rel.TagName == "" {
-			return ipc.KernelInfo{}, fmt.Errorf("unable to resolve latest mihomo tag")
-		}
-		version = rel.TagName
+		version = tag
 	}
 
-	assetName := fmt.Sprintf("mihomo-linux-%s-%s.gz", arch, version)
-	if arch == "amd64" {
-		// compatible builds work cleanly on older CentOS 7 x86_64 CPUs lacking AVX2/v3.
-		assetName = fmt.Sprintf("mihomo-linux-amd64-compatible-%s.gz", version)
-	}
-	dlURL := fmt.Sprintf("%shttps://github.com/MetaCubeX/mihomo/releases/download/%s/%s", mirrorURL, version, assetName)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
-	if err != nil {
-		return ipc.KernelInfo{}, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return ipc.KernelInfo{}, fmt.Errorf("download %s: %w", dlURL, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ipc.KernelInfo{}, fmt.Errorf("download %s: HTTP %d", dlURL, resp.StatusCode)
-	}
+	assetName := mihomoAssetName(arch, version)
+	rawURL := fmt.Sprintf("%s/MetaCubeX/mihomo/releases/download/%s/%s", km.releaseBaseURL, version, assetName)
 
 	tmpGz, err := os.CreateTemp("", "dclash-dl-*.gz")
 	if err != nil {
 		return ipc.KernelInfo{}, err
 	}
 	tmpGzPath := tmpGz.Name()
+	_ = tmpGz.Close()
 	defer os.Remove(tmpGzPath)
 
-	written, err := io.Copy(tmpGz, io.LimitReader(resp.Body, maxKernelBytes+1))
-	if err != nil {
-		_ = tmpGz.Close()
+	if err := km.downloadToFile(ctx, rawURL, tmpGzPath, opts.MirrorURL, opts.ProxyPort, maxKernelBytes); err != nil {
 		return ipc.KernelInfo{}, err
 	}
-	if written > maxKernelBytes {
-		_ = tmpGz.Close()
-		return ipc.KernelInfo{}, fmt.Errorf("downloaded kernel exceeds size limit (%d MiB)", maxKernelBytes>>20)
-	}
-	_ = tmpGz.Close()
-
 	return km.ImportFile(ctx, tmpGzPath, version)
+}
+
+func mihomoAssetName(arch, version string) string {
+	switch arch {
+	case "amd64":
+		// compatible builds work reliably on older CentOS 7 x86_64 CPUs lacking AVX2/v3.
+		return fmt.Sprintf("mihomo-linux-amd64-compatible-%s.gz", version)
+	case "arm64":
+		return fmt.Sprintf("mihomo-linux-arm64-%s.gz", version)
+	case "386":
+		return fmt.Sprintf("mihomo-linux-386-%s.gz", version)
+	case "arm", "armv7":
+		return fmt.Sprintf("mihomo-linux-armv7-%s.gz", version)
+	default:
+		return fmt.Sprintf("mihomo-linux-%s-%s.gz", arch, version)
+	}
+}
+
+func (km *KernelManager) resolveLatestTag(ctx context.Context, mirrorURL string, proxyPort int) (string, string, error) {
+	apiURL := km.apiBaseURL + "/repos/MetaCubeX/mihomo/releases/latest"
+	redirectURL := km.releaseBaseURL + "/MetaCubeX/mihomo/releases/latest"
+
+	clients := buildHTTPClients(proxyPort, 15*time.Second)
+
+	// 1. Try GitHub JSON API (direct, then via local proxy if available).
+	var lastErr error
+	for _, client := range clients {
+		tag, htmlURL, err := fetchLatestFromAPI(ctx, client, apiURL)
+		if err == nil && tag != "" {
+			return tag, htmlURL, nil
+		}
+		lastErr = err
+	}
+
+	// 2. Fallback to reading 302 redirect Location on /releases/latest (avoids 60 req/hr API rate limit
+	// and works through GitHub mirror proxies on walled CentOS 7 hosts!).
+	candidates := []string{redirectURL}
+	if !km.customEndpoint {
+		for _, m := range collectMirrors(mirrorURL) {
+			candidates = append(candidates, m+redirectURL)
+		}
+	}
+	for _, u := range candidates {
+		for _, client := range clients {
+			tag, err := fetchLatestFromRedirect(ctx, client, u)
+			if err == nil && tag != "" {
+				return tag, fmt.Sprintf("%s/MetaCubeX/mihomo/releases/tag/%s", km.releaseBaseURL, tag), nil
+			}
+			lastErr = err
+		}
+	}
+	return "", "", fmt.Errorf("unable to resolve latest mihomo release (check network or pass --mirror): %v", lastErr)
+}
+
+func (km *KernelManager) downloadToFile(ctx context.Context, rawURL, dstPath, mirrorURL string, proxyPort int, maxBytes int64) error {
+	var candidates []string
+	if km.customEndpoint {
+		candidates = []string{rawURL}
+	} else if strings.TrimSpace(mirrorURL) != "" {
+		candidates = append(candidates, normalizeMirrorPrefix(mirrorURL)+rawURL, rawURL)
+	} else {
+		candidates = append(candidates, rawURL)
+		for _, m := range fallbackMirrors {
+			candidates = append(candidates, m+rawURL)
+		}
+	}
+
+	clients := buildHTTPClients(proxyPort, 90*time.Second)
+	var lastErr error
+	for _, targetURL := range candidates {
+		for _, client := range clients {
+			err := doDownloadFile(ctx, client, targetURL, dstPath, maxBytes)
+			if err == nil {
+				return nil
+			}
+			lastErr = err
+		}
+	}
+	return fmt.Errorf("download %s failed across all routes: %w", rawURL, lastErr)
+}
+
+func doDownloadFile(ctx context.Context, client *http.Client, targetURL, dstPath string, maxBytes int64) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "dclash-tui")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, targetURL)
+	}
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	written, copyErr := io.Copy(f, io.LimitReader(resp.Body, maxBytes+1))
+	closeErr := f.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if written == 0 {
+		return fmt.Errorf("empty download body from %s", targetURL)
+	}
+	if written > maxBytes {
+		return fmt.Errorf("downloaded file exceeds size limit (%d MiB)", maxBytes>>20)
+	}
+	return nil
+}
+
+func fetchLatestFromAPI(ctx context.Context, client *http.Client, apiURL string) (string, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "dclash-tui")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", "", fmt.Errorf("GitHub API HTTP %d", resp.StatusCode)
+	}
+	var rel struct {
+		TagName string `json:"tag_name"`
+		HTMLURL string `json:"html_url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
+		return "", "", err
+	}
+	if sanitizeVersion(rel.TagName) == "" {
+		return "", "", errors.New("empty tag_name in GitHub API response")
+	}
+	return strings.TrimSpace(rel.TagName), rel.HTMLURL, nil
+}
+
+func fetchLatestFromRedirect(ctx context.Context, baseClient *http.Client, targetURL string) (string, error) {
+	noRedir := *baseClient
+	noRedir.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, targetURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "dclash-tui")
+	resp, err := noRedir.Do(req)
+	if err != nil {
+		return "", err
+	}
+	_ = resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	if loc == "" {
+		return "", fmt.Errorf("no redirect Location from %s (HTTP %d)", targetURL, resp.StatusCode)
+	}
+	if m := versionTokenRe.FindString(loc); m != "" {
+		return m, nil
+	}
+	return "", fmt.Errorf("no version tag found in redirect Location %q", loc)
+}
+
+func buildHTTPClients(proxyPort int, timeout time.Duration) []*http.Client {
+	direct := &http.Client{
+		Timeout:   timeout,
+		Transport: &http.Transport{TLSHandshakeTimeout: 10 * time.Second},
+	}
+	clients := []*http.Client{direct}
+	if proxyPort > 0 {
+		if pu, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", proxyPort)); err == nil {
+			clients = append(clients, &http.Client{
+				Timeout: timeout,
+				Transport: &http.Transport{
+					Proxy:               http.ProxyURL(pu),
+					TLSHandshakeTimeout: 10 * time.Second,
+				},
+			})
+		}
+	}
+	return clients
+}
+
+func collectMirrors(userMirror string) []string {
+	var out []string
+	if m := normalizeMirrorPrefix(userMirror); m != "" {
+		out = append(out, m)
+	}
+	for _, fm := range fallbackMirrors {
+		if m := normalizeMirrorPrefix(fm); m != "" && !strings.EqualFold(m, normalizeMirrorPrefix(userMirror)) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func normalizeMirrorPrefix(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if !strings.HasSuffix(s, "/") {
+		s += "/"
+	}
+	return s
 }
 
 func atomicSymlink(target, linkPath string) error {

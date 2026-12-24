@@ -305,6 +305,82 @@ func TestGeoDataUsesConsistentLowercaseGeoIPDat(t *testing.T) {
 	}
 }
 
+func TestKernelLatestCheckDownloadAndRemove(t *testing.T) {
+	dir := t.TempDir()
+	kernelsDir := filepath.Join(dir, "kernels")
+
+	// Prepare gzipped fake mihomo v1.20.0 script served by local httptest release server.
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	_, _ = gw.Write([]byte("#!/bin/sh\necho 'Mihomo Meta v1.20.0 linux amd64'\n"))
+	_ = gw.Close()
+	assetBytes := gzBuf.Bytes()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/MetaCubeX/mihomo/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v1.20.0",
+				"html_url": "https://github.com/MetaCubeX/mihomo/releases/tag/v1.20.0",
+			})
+		case strings.HasPrefix(r.URL.Path, "/MetaCubeX/mihomo/releases/download/v1.20.0/"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(assetBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	km := NewKernelManager(kernelsDir, execx.NewRealRunner())
+	km.SetEndpoints(srv.URL, srv.URL)
+
+	// Install older v1.19.0 first.
+	oldGz := writeGzipFile(t, filepath.Join(dir, "old.gz"), []byte("#!/bin/sh\necho 'Mihomo Meta v1.19.0'\n"))
+	if _, err := km.ImportFile(context.Background(), oldGz, "v1.19.0"); err != nil {
+		t.Fatalf("ImportFile v1.19.0: %v", err)
+	}
+	if err := km.Use("v1.19.0"); err != nil {
+		t.Fatalf("Use v1.19.0: %v", err)
+	}
+
+	// Check latest release -> should detect update available v1.19.0 -> v1.20.0.
+	chk, err := km.CheckUpdate(context.Background(), "", 0)
+	if err != nil {
+		t.Fatalf("CheckUpdate failed: %v", err)
+	}
+	if chk.CurrentVersion != "v1.19.0" || chk.LatestVersion != "v1.20.0" || !chk.UpdateAvailable {
+		t.Fatalf("unexpected CheckUpdate result: %+v", chk)
+	}
+
+	// Download v1.20.0 and switch to it.
+	info, err := km.DownloadReleaseWithOptions(context.Background(), DownloadOptions{
+		Version: "latest",
+		Arch:    "amd64",
+	})
+	if err != nil {
+		t.Fatalf("DownloadReleaseWithOptions failed: %v", err)
+	}
+	if info.Version != "v1.20.0" {
+		t.Fatalf("downloaded version = %q, want v1.20.0", info.Version)
+	}
+	if err := km.Use(info.Version); err != nil {
+		t.Fatalf("Use v1.20.0: %v", err)
+	}
+
+	// Refuses deleting currently active version v1.20.0, succeeds deleting inactive v1.19.0.
+	if err := km.Remove("v1.20.0"); err == nil {
+		t.Fatalf("expected error refusing to remove active kernel version")
+	}
+	if err := km.Remove("v1.19.0"); err != nil {
+		t.Fatalf("Remove inactive v1.19.0 failed: %v", err)
+	}
+	list, _ := km.List()
+	if len(list) != 1 || list[0].Version != "v1.20.0" {
+		t.Fatalf("unexpected kernel list after remove: %+v", list)
+	}
+}
+
 func TestSupervisorStopDoesNotHangDuringStart(t *testing.T) {
 	dir := t.TempDir()
 	fakeBin := filepath.Join(dir, "slow-mihomo.sh")

@@ -46,6 +46,8 @@ type Backend interface {
 	Doctor(ctx context.Context) (ipc.DoctorReport, error)
 
 	KernelList(ctx context.Context) ([]ipc.KernelInfo, error)
+	KernelCheck(ctx context.Context) (ipc.KernelCheckResponse, error)
+	KernelUpgrade(ctx context.Context) (ipc.KernelUpgradeResponse, error)
 	KernelImport(ctx context.Context, path string) (ipc.KernelInfo, error)
 	KernelRollback(ctx context.Context) error
 	GeoDataUpdate(ctx context.Context) (ipc.GeoDataStatus, error)

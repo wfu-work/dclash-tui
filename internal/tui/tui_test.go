@@ -221,3 +221,24 @@ func TestNonRootOperatorShowsRootBadgeAndBlocksHostMutations(t *testing.T) {
 		t.Fatalf("expected [需 root] badge on Settings tab for non-root operator")
 	}
 }
+
+func TestSettingsTabKernelCheckAndUpgradeShortcuts(t *testing.T) {
+	mock := NewMockBackend(ipc.RoleAdmin)
+	app := NewApp(mock)
+	execCmds(app, app.Init())
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+
+	sendKey(app, '8')
+	sendKey(app, 'c')
+	if !strings.Contains(app.toast, "v1.19.2") {
+		t.Fatalf("expected kernel check toast mentioning latest version v1.19.2, got %q", app.toast)
+	}
+
+	sendKey(app, 'U')
+	if mock.KernelUpgradeCount() != 1 {
+		t.Fatalf("expected KernelUpgrade called once on 'U', got %d", mock.KernelUpgradeCount())
+	}
+	if !strings.Contains(app.toast, "v1.19.2") {
+		t.Fatalf("expected upgrade success toast, got %q", app.toast)
+	}
+}

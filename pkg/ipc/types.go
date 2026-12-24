@@ -190,11 +190,36 @@ type KernelImportRequest struct {
 	Activate    bool   `json:"activate"`
 }
 
-// KernelDownloadRequest triggers online kernel download.
+// KernelDownloadRequest triggers online kernel download/install.
 type KernelDownloadRequest struct {
-	Version   string `json:"version,omitempty"`
-	MirrorURL string `json:"mirror_url,omitempty"`
-	Activate  bool   `json:"activate"`
+	Version     string `json:"version,omitempty"`
+	MirrorURL   string `json:"mirror_url,omitempty"`
+	Activate    bool   `json:"activate"`
+	WithGeoData bool   `json:"with_geodata,omitempty"`
+}
+
+// KernelCheckResponse compares the active installed kernel against the latest upstream release.
+type KernelCheckResponse struct {
+	CurrentVersion  string `json:"current_version"`
+	LatestVersion   string `json:"latest_version"`
+	UpdateAvailable bool   `json:"update_available"`
+	ReleaseURL      string `json:"release_url,omitempty"`
+}
+
+// KernelUpgradeRequest requests upgrading the active Mihomo kernel to the latest upstream release.
+type KernelUpgradeRequest struct {
+	MirrorURL   string `json:"mirror_url,omitempty"`
+	Force       bool   `json:"force,omitempty"`
+	WithGeoData bool   `json:"with_geodata,omitempty"`
+}
+
+// KernelUpgradeResponse reports the outcome of a kernel upgrade.
+type KernelUpgradeResponse struct {
+	PreviousVersion string `json:"previous_version"`
+	CurrentVersion  string `json:"current_version"`
+	Upgraded        bool   `json:"upgraded"`
+	GeoDataUpdated  bool   `json:"geodata_updated,omitempty"`
+	Message         string `json:"message,omitempty"`
 }
 
 // KernelUseRequest switches active Mihomo version.

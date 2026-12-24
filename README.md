@@ -171,7 +171,7 @@ dclash doctor
 | `j` / `k` / `h` / `l` / `Enter` | 列表上下选择、策略组左右切换、确认选中 |
 | `t` / `s` | 节点页测速 / 按延迟排序 |
 | `a` / `u` / `b` / `d` | 订阅页添加 URL / 刷新订阅 / 回滚 LKG / 删除未激活订阅 |
-| `i` / `g` / `o` | 设置页离线导入内核 / 在线更新 GeoData / 调用 `$EDITOR` 编辑 `override.yaml` |
+| `c` / `U` / `i` / `b` / `g` / `o` | 设置页检查内核更新 / 一键安装升级内核 / 离线导入 / 回滚 / 更新 GeoData / `$EDITOR` 编辑 `override.yaml` |
 | `q` / `Ctrl+C` | 退出终端界面（后台 `dclashd` 与代理服务持续运行） |
 
 ### CLI 命令速查（适合脚本与 Ansible 批量运维）
@@ -228,10 +228,14 @@ dclash tproxy rules
 
 # 内核、GeoData 与本地覆写
 dclash kernel list
+dclash kernel check [--mirror https://gh-proxy.org/]
+sudo dclash kernel install                     # 一键安装最新内核并自动补齐 GeoIP/GeoSite（支持无守护进程本地安装）
+sudo dclash kernel install --version v1.19.1 --mirror https://gh-proxy.org/
+sudo dclash kernel upgrade [--with-geodata] [--force]   # 一键升级最新版，失败自动健康检查并回滚旧版
 sudo dclash kernel import ./mihomo.gz --use
-sudo dclash kernel install --version latest --mirror https://gh-proxy.org/
 sudo dclash kernel use <version>
 sudo dclash kernel rollback
+sudo dclash kernel rm <old-version>
 dclash geodata status
 sudo dclash geodata import --bundle ./geodata-bundle.tar.gz
 sudo dclash geodata update

@@ -31,6 +31,7 @@ type MockBackend struct {
 	tproxyTxn          string
 	tproxyConfirmCount int
 	tproxyDisableCount int
+	kernelUpgradeCount int
 	subs               []config.SubscriptionMeta
 	activeSubID        string
 	proxies            map[string]mihomo.ProxyItem
@@ -112,6 +113,12 @@ func (m *MockBackend) TProxyDisableCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.tproxyDisableCount
+}
+
+func (m *MockBackend) KernelUpgradeCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.kernelUpgradeCount
 }
 
 func (m *MockBackend) checkAdmin() error {
@@ -485,6 +492,31 @@ func (m *MockBackend) KernelList(_ context.Context) ([]ipc.KernelInfo, error) {
 	return []ipc.KernelInfo{
 		{Version: "v1.19.1", Path: "/var/lib/dclash/kernels/mihomo-v1.19.1", Active: true, SizeBytes: 24 << 20},
 		{Version: "v1.18.9", Path: "/var/lib/dclash/kernels/mihomo-v1.18.9", Active: false, SizeBytes: 23 << 20},
+	}, nil
+}
+
+func (m *MockBackend) KernelCheck(_ context.Context) (ipc.KernelCheckResponse, error) {
+	return ipc.KernelCheckResponse{
+		CurrentVersion:  "v1.19.1",
+		LatestVersion:   "v1.19.2",
+		UpdateAvailable: true,
+		ReleaseURL:      "https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.2",
+	}, nil
+}
+
+func (m *MockBackend) KernelUpgrade(_ context.Context) (ipc.KernelUpgradeResponse, error) {
+	if err := m.checkAdmin(); err != nil {
+		return ipc.KernelUpgradeResponse{}, err
+	}
+	m.mu.Lock()
+	m.kernelUpgradeCount++
+	m.mu.Unlock()
+	return ipc.KernelUpgradeResponse{
+		PreviousVersion: "v1.19.1",
+		CurrentVersion:  "v1.19.2",
+		Upgraded:        true,
+		GeoDataUpdated:  true,
+		Message:         "内核已升级: v1.19.1 -> v1.19.2",
 	}, nil
 }
 

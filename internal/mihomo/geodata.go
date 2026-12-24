@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,39 +169,61 @@ func (g *GeoDataManager) ImportBundle(tarGzPath string) error {
 
 // Download fetches geoip.metadb and geosite.dat online (optionally via mirror prefix).
 func (g *GeoDataManager) Download(ctx context.Context, mirrorURL string) error {
-	if mirrorURL != "" && !strings.HasSuffix(mirrorURL, "/") {
-		mirrorURL += "/"
-	}
+	return g.DownloadWithProxy(ctx, mirrorURL, 0)
+}
+
+// DownloadWithProxy fetches geoip.metadb and geosite.dat with direct -> local proxy -> mirror fallback.
+func (g *GeoDataManager) DownloadWithProxy(ctx context.Context, mirrorURL string, proxyPort int) error {
 	if err := os.MkdirAll(g.mihomoDir, 0o750); err != nil {
 		return err
 	}
-	downloads := map[string]string{
-		"geoip.metadb": mirrorURL + "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb",
-		"geosite.dat":  mirrorURL + "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
+	baseURLs := map[string]string{
+		"geoip.metadb": "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb",
+		"geosite.dat":  "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
 	}
-	client := &http.Client{Timeout: 60 * time.Second}
-	for name, dlURL := range downloads {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+	clients := buildHTTPClients(proxyPort, 60*time.Second)
+
+	for name, rawURL := range baseURLs {
+		var candidates []string
+		if m := normalizeMirrorPrefix(mirrorURL); m != "" {
+			candidates = append(candidates, m+rawURL, rawURL)
+		} else {
+			candidates = append(candidates, rawURL)
+			for _, fm := range fallbackMirrors {
+				candidates = append(candidates, fm+rawURL)
+			}
+		}
+
+		dst := filepath.Join(g.mihomoDir, name)
+		tmpFile, err := os.CreateTemp(g.mihomoDir, ".geo-dl-*")
 		if err != nil {
 			return err
 		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return fmt.Errorf("download %s: %w", name, err)
+		tmpPath := tmpFile.Name()
+		_ = tmpFile.Close()
+
+		var lastErr error
+		ok := false
+		for _, dlURL := range candidates {
+			for _, client := range clients {
+				if err := doDownloadFile(ctx, client, dlURL, tmpPath, maxGeoFileBytes); err == nil {
+					ok = true
+					break
+				} else {
+					lastErr = err
+				}
+			}
+			if ok {
+				break
+			}
 		}
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxGeoFileBytes+1))
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return readErr
+		if !ok {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("download %s failed: %w", name, lastErr)
 		}
-		if len(data) > maxGeoFileBytes {
-			return fmt.Errorf("download %s: file exceeds size limit (%d MiB)", name, maxGeoFileBytes>>20)
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("download %s: HTTP %d", name, resp.StatusCode)
-		}
-		dst := filepath.Join(g.mihomoDir, name)
-		if err := execx.AtomicWriteFile(dst, data, 0o644, nil, false); err != nil {
+		_ = os.Chmod(tmpPath, 0o644)
+		if err := os.Rename(tmpPath, dst); err != nil {
+			_ = os.Remove(tmpPath)
 			return err
 		}
 		_ = execx.ChownFile(dst, "dclash", "dclash")
