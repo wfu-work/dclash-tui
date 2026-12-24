@@ -314,23 +314,37 @@ sudo dclash uninstall [--purge]
 
 ---
 
-## 🛠 从源码构建与测试
+## 🛠 从源码构建与多平台发布
+
+### 本地构建与打包
 
 ```bash
-# 运行完整竞态检测测试套件与静态分析
-make vet
-make test
+# 运行完整静态分析、竞态测试与跨平台 vet
+make check
 
-# 交叉编译 CentOS 7 / Linux 静态单二进制（零 glibc 依赖）
+# 仅编译 CentOS 7 / Linux 静态单二进制（零 glibc 依赖）
 make build-linux-amd64
 make build-linux-arm64
 
-# 验证目标产物为纯静态 ELF
-file dist/dclash-linux-amd64 dist/dclash-linux-arm64
+# 一键编译并打包全 8 个平台（Linux/macOS/Windows）并生成 SHA256SUMS.txt
+make package-all
 
-# 在 CentOS 7 容器或测试机中运行烟雾校验
-sudo bash scripts/centos7-smoke.sh /usr/local/bin/dclash
+# 查看所有可用构建目标
+make help
 ```
+
+支持的构建平台矩阵：`linux/amd64`、`linux/arm64`、`linux/386`、`linux/armv7`、`darwin/amd64`、`darwin/arm64`、`windows/amd64`、`windows/arm64`。
+
+### GitHub Actions 自动发布
+
+仓库已内置 [ci.yml](.github/workflows/ci.yml) 与 [release.yml](.github/workflows/release.yml)：
+- 每次推送到 `main` 或提 PR 自动运行 `go test -race`、脚本校验及 8 平台交叉构建（强制校验 Linux 产物为 `statically linked`）。
+- 推送语义化版本标签即可自动发布全平台压缩包、`SHA256SUMS.txt` 以及内置 Mihomo + GeoData 的 CentOS 7 全离线包：
+  ```bash
+  git tag v0.1.0
+  git push origin v0.1.0
+  ```
+- 也可在 GitHub 仓库 **Actions → Release → Run workflow** 中手动指定版本号触发发布。
 
 ---
 

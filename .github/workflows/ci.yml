@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Vet, Test (-race) & Shell Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit & integration tests with -race
+        run: go test -race -count=1 ./...
+
+      - name: Validate shell scripts
+        run: bash -n scripts/install.sh scripts/centos7-smoke.sh
+
+      - name: Cross-platform go vet
+        run: |
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go vet ./...
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go vet ./...
+          CGO_ENABLED=0 GOOS=linux   GOARCH=386   go vet ./...
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm GOARM=7 go vet ./...
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go vet ./...
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go vet ./...
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go vet ./...
+
+  build-matrix:
+    name: Build (${{ matrix.target }})
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            make_target: build-linux-amd64
+            artifact: dist/dclash-linux-amd64
+            verify_static: true
+          - target: linux-arm64
+            make_target: build-linux-arm64
+            artifact: dist/dclash-linux-arm64
+            verify_static: true
+          - target: linux-386
+            make_target: build-linux-386
+            artifact: dist/dclash-linux-386
+            verify_static: true
+          - target: linux-armv7
+            make_target: build-linux-armv7
+            artifact: dist/dclash-linux-armv7
+            verify_static: true
+          - target: darwin-amd64
+            make_target: build-darwin-amd64
+            artifact: dist/dclash-darwin-amd64
+            verify_static: false
+          - target: darwin-arm64
+            make_target: build-darwin-arm64
+            artifact: dist/dclash-darwin-arm64
+            verify_static: false
+          - target: windows-amd64
+            make_target: build-windows-amd64
+            artifact: dist/dclash-windows-amd64.exe
+            verify_static: false
+          - target: windows-arm64
+            make_target: build-windows-arm64
+            artifact: dist/dclash-windows-arm64.exe
+            verify_static: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build ${{ matrix.target }}
+        run: make ${{ matrix.make_target }}
+
+      - name: Verify static ELF (zero glibc dependency for CentOS 7)
+        if: matrix.verify_static
+        run: |
+          file "${{ matrix.artifact }}"
+          file "${{ matrix.artifact }}" | grep -q "statically linked"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dclash-${{ matrix.target }}
+          path: ${{ matrix.artifact }}
+          retention-days: 7
